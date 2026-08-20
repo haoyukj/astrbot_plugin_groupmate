@@ -3,7 +3,7 @@ display_name: 群聊搭子
 short_desc: 智能识别 QQ 群消息在和谁说话，该回时自然回复，不该回时克制旁听。
 desc: 结合群聊短期上下文识别发言对象，在被隐式点名时回复，并在真正合适时低频插话；支持调用 Anysearch 理解时新话题和梗。
 help: 在插件配置中填写机器人称呼和目标群。建议关闭 AstrBot 内置的概率主动回复，避免两套机制同时插话。
-version: v0.1.5
+version: v0.1.6
 author: haoyukj
 repo: https://github.com/haoyukj/astrbot_plugin_groupmate
 astrbot_version: ">=4.16,<5"

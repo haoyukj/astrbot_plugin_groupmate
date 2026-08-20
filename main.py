@@ -269,6 +269,17 @@ class GroupMatePlugin(Star):
             for version, image_sender_id, _url in self._recent_images[group_key]
         )
 
+    def _is_bare_bot_call(self, event: AstrMessageEvent) -> bool:
+        """Whether this wake message contains only an alias/mention and punctuation."""
+
+        remainder = event.message_str or ""
+        for alias in sorted(self._string_list("bot_aliases"), key=len, reverse=True):
+            remainder = remainder.replace(alias, "")
+        remainder = remainder.strip(" \t\r\n@＠,，.。!！?？~～:：、")
+        if remainder:
+            return False
+        return bool(event.is_at_or_wake_command)
+
     def _should_skip_message(self, event: AstrMessageEvent) -> bool:
         if not self._bool("enabled", True):
             return True
@@ -567,6 +578,27 @@ class GroupMatePlugin(Star):
                 if callable(mark_image_temp):
                     image_part = mark_image_temp()
                 request.extra_user_content_parts.append(image_part)
+            if (
+                runtime.get("mode") == "wake"
+                and runtime.get("image_urls")
+                and self._is_bare_bot_call(event)
+            ):
+                request.prompt = (
+                    "接着回应我刚发的那张图片：先看懂图片内容，再像群友一样直接说"
+                    "它是什么、有什么含义或笑点；不要把这句话当成单纯打招呼。"
+                )
+                intent_part = TextPart(
+                    text=(
+                        "<current_intent>用户只叫了你的名字，是在催你看紧邻的那张图片，"
+                        "不是单纯打招呼。不要回复‘我在’、‘怎么了’或反问有什么事；"
+                        "直接用群聊口吻说出图片是什么、笑点/含义是什么。"
+                        "如果细节看不清就坦率说具体哪里看不清。</current_intent>"
+                    )
+                )
+                mark_intent_temp = getattr(intent_part, "mark_as_temp", None)
+                if callable(mark_intent_temp):
+                    intent_part = mark_intent_temp()
+                request.extra_user_content_parts.append(intent_part)
 
     @filter.on_llm_response()
     async def remember_bot_reply(
