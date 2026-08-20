@@ -282,7 +282,7 @@ class GroupMatePlugin(Star):
         if text.startswith(("/", "／")):
             return True
         return not text and not any(
-            isinstance(item, Reply) for item in event.get_messages()
+            isinstance(item, (Image, Reply)) for item in event.get_messages()
         )
 
     async def _classify(
@@ -385,7 +385,8 @@ class GroupMatePlugin(Star):
             self._history[group_key].append(latest_line)
             self._message_versions[group_key] += 1
             message_version = self._message_versions[group_key]
-            for image_url in await self._image_urls(event):
+            current_image_urls = await self._image_urls(event)
+            for image_url in current_image_urls:
                 self._recent_images[group_key].append(
                     (message_version, str(event.get_sender_id()), image_url)
                 )
@@ -411,6 +412,11 @@ class GroupMatePlugin(Star):
                         ),
                     },
                 )
+                return
+
+            # A standalone image is context for the next turn, not an invitation
+            # to comment on it unprompted.
+            if current_image_urls and not (event.message_str or "").strip():
                 return
 
             transcript = format_transcript(
