@@ -16,6 +16,13 @@
 AstrBot/data/plugins/astrbot_plugin_groupmate
 ```
 
+也可以直接克隆：
+
+```bash
+cd AstrBot/data/plugins
+git clone https://github.com/haoyukj/astrbot_plugin_groupmate.git
+```
+
 然后在 AstrBot WebUI 中重载插件。
 
 建议同时安装并启用：
