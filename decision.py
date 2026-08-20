@@ -14,6 +14,16 @@ from typing import Any
 VALID_TARGETS = {"bot", "member", "group", "unclear"}
 VALID_ACTIONS = {"reply", "interject", "ignore"}
 
+IMAGE_FOLLOWUP_PATTERNS = (
+    r"这(?:是)?啥",
+    r"这(?:是)?什么(?:东西)?",
+    r"啥(?:意思)?",
+    r"(?:这(?:是)?)?什么意思",
+    r"这咋回事",
+    r"怎么回事",
+    r"有人(?:看得懂|懂|知道)吗",
+)
+
 
 @dataclass(frozen=True)
 class ChatDecision:
@@ -56,6 +66,16 @@ def clamp(value: Any, minimum: float, maximum: float, fallback: float) -> float:
     except (TypeError, ValueError):
         return fallback
     return max(minimum, min(maximum, parsed))
+
+
+def is_image_followup_question(text: str) -> bool:
+    """Return whether *text* is a short question referring to a recent image."""
+
+    normalized = re.sub(r"\s+", "", str(text or "")).strip()
+    if not normalized or len(normalized) > 20:
+        return False
+    suffix = r"[啊呀呢嘛么吧哈？?！!。~～]*"
+    return any(re.fullmatch(pattern + suffix, normalized) for pattern in IMAGE_FOLLOWUP_PATTERNS)
 
 
 def parse_classifier_response(raw: str) -> ChatDecision:

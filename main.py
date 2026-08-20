@@ -18,11 +18,13 @@ from astrbot.core.agent.message import ImageURLPart, TextPart
 from astrbot.core.agent.tool import ToolSet
 
 from .decision import (
+    ActionResult,
     ChatDecision,
     DecisionPolicy,
     choose_action,
     clamp,
     format_transcript,
+    is_image_followup_question,
     parse_classifier_response,
 )
 
@@ -76,7 +78,7 @@ class GroupMatePlugin(Star):
         )
         self._group_locks: dict[str, asyncio.Lock] = {}
         self._message_versions: dict[str, int] = defaultdict(int)
-        self._recent_images: dict[str, deque[tuple[int, str]]] = defaultdict(
+        self._recent_images: dict[str, deque[tuple[int, str, str]]] = defaultdict(
             lambda: deque(maxlen=3)
         )
         self._last_bot_reply: dict[str, float] = {}
@@ -249,9 +251,23 @@ class GroupMatePlugin(Star):
         minimum_version = message_version - 3
         return [
             url
-            for version, url in self._recent_images[group_key]
+            for version, _sender_id, url in self._recent_images[group_key]
             if version >= minimum_version
         ][-2:]
+
+    def _is_image_followup(
+        self,
+        event: AstrMessageEvent,
+        group_key: str,
+        message_version: int,
+    ) -> bool:
+        if not is_image_followup_question(event.message_str or ""):
+            return False
+        sender_id = str(event.get_sender_id())
+        return any(
+            image_sender_id == sender_id and version >= message_version - 2
+            for version, image_sender_id, _url in self._recent_images[group_key]
+        )
 
     def _should_skip_message(self, event: AstrMessageEvent) -> bool:
         if not self._bool("enabled", True):
@@ -370,7 +386,9 @@ class GroupMatePlugin(Star):
             self._message_versions[group_key] += 1
             message_version = self._message_versions[group_key]
             for image_url in await self._image_urls(event):
-                self._recent_images[group_key].append((message_version, image_url))
+                self._recent_images[group_key].append(
+                    (message_version, str(event.get_sender_id()), image_url)
+                )
 
             # AstrBot 本身会处理明确 @ 和唤醒词。本插件只记录它，避免双回复；
             # 给正常回复附上最近群聊和短链路内的图片，避免只看到一个称呼。
@@ -395,33 +413,47 @@ class GroupMatePlugin(Star):
                 )
                 return
 
-            listen_probability = self._float("listen_probability", 1.0)
-            if not direct_signal and random.random() >= listen_probability:
-                return
-
             transcript = format_transcript(
                 list(self._history[group_key]),
                 self._int("max_context_chars", 6000, 1000, 20000),
             )
             recent_image_urls = self._recent_image_urls(group_key, message_version)
+            image_followup = self._is_image_followup(
+                event, group_key, message_version
+            )
+            listen_probability = self._float("listen_probability", 1.0)
+            if (
+                not image_followup
+                and not direct_signal
+                and random.random() >= listen_probability
+            ):
+                return
 
         # Do not keep the group state lock while waiting for the network model.
         # A busy group can continue recording messages instead of building a
         # classifier backlog behind one slow request.
-        try:
-            decision = await self._classify(
-                event,
-                transcript,
-                latest_line,
-                direct_signal,
-                recent_image_urls,
+        if image_followup:
+            decision = ChatDecision(
+                target="group",
+                action="interject",
+                confidence=1.0,
+                reason="同一位群友紧接自己发送的图片询问含义",
             )
-        except TimeoutError:
-            logger.warning("群聊搭子：对象判定超时，保持沉默。")
-            return
-        except Exception as exc:  # noqa: BLE001 - plugin must fail closed
-            logger.warning(f"群聊搭子：对象判定失败，保持沉默：{exc}")
-            return
+        else:
+            try:
+                decision = await self._classify(
+                    event,
+                    transcript,
+                    latest_line,
+                    direct_signal,
+                    recent_image_urls,
+                )
+            except TimeoutError:
+                logger.warning("群聊搭子：对象判定超时，保持沉默。")
+                return
+            except Exception as exc:  # noqa: BLE001 - plugin must fail closed
+                logger.warning(f"群聊搭子：对象判定失败，保持沉默：{exc}")
+                return
 
         async with self._lock_for(group_key):
             if (
@@ -430,15 +462,27 @@ class GroupMatePlugin(Star):
             ):
                 return
             now = time.monotonic()
-            action = choose_action(
-                decision,
-                self._policy(),
-                seconds_since_bot_reply=now - self._last_bot_reply.get(group_key, 0.0),
-                seconds_since_interjection=now
-                - self._last_interjection.get(group_key, 0.0),
-                probability_roll=random.random(),
-                direct_signal=direct_signal,
-            )
+            if image_followup:
+                action = (
+                    ActionResult(
+                        True,
+                        mode="interject",
+                        reason="deterministic image follow-up",
+                    )
+                    if self._bool("allow_interject", True)
+                    else ActionResult(False, reason="interjection disabled")
+                )
+            else:
+                action = choose_action(
+                    decision,
+                    self._policy(),
+                    seconds_since_bot_reply=now
+                    - self._last_bot_reply.get(group_key, 0.0),
+                    seconds_since_interjection=now
+                    - self._last_interjection.get(group_key, 0.0),
+                    probability_roll=random.random(),
+                    direct_signal=direct_signal,
+                )
             if self._bool("log_decisions", False):
                 logger.info(
                     "群聊搭子 | "

@@ -5,6 +5,7 @@ from decision import (
     DecisionPolicy,
     choose_action,
     format_transcript,
+    is_image_followup_question,
     parse_classifier_response,
 )
 
@@ -103,6 +104,18 @@ class TranscriptTests(unittest.TestCase):
         transcript = format_transcript(["a" * 80, "LATEST"], max_chars=30)
         self.assertIn("LATEST", transcript)
         self.assertTrue(transcript.startswith("[较早消息已省略]"))
+
+
+class ImageFollowupTests(unittest.TestCase):
+    def test_recognizes_short_image_questions(self):
+        for text in ("这啥", "这是啥啊？", "啥意思", "这什么意思", "有人懂吗"):
+            with self.subTest(text=text):
+                self.assertTrue(is_image_followup_question(text))
+
+    def test_does_not_match_unrelated_chat(self):
+        for text in ("这啥时候发售", "有人懂 Python 吗", "我不知道什么意思"):
+            with self.subTest(text=text):
+                self.assertFalse(is_image_followup_question(text))
 
 
 if __name__ == "__main__":
