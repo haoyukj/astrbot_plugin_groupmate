@@ -288,7 +288,10 @@ class GroupMatePlugin(Star):
         if str(event.get_sender_id()) == str(event.get_self_id()):
             return True
         text = (event.message_str or "").strip()
-        if event.get_extra("handlers_parsed_params", {}):
+        if (
+            event.get_extra("handlers_parsed_params", {})
+            and not event.is_at_or_wake_command
+        ):
             return True
         if text.startswith(("/", "／")):
             return True
@@ -391,6 +394,7 @@ class GroupMatePlugin(Star):
 
         group_key = str(event.unified_msg_origin)
         response_request = None
+        takeover_wake = False
         async with self._lock_for(group_key):
             latest_line, direct_signal = self._format_event(event)
             self._history[group_key].append(latest_line)
@@ -402,9 +406,13 @@ class GroupMatePlugin(Star):
                     (message_version, str(event.get_sender_id()), image_url)
                 )
 
-            # AstrBot 本身会处理明确 @ 和唤醒词。本插件只记录它，避免双回复；
-            # 给正常回复附上最近群聊和短链路内的图片，避免只看到一个称呼。
+            # AstrBot normally handles explicit @/wake messages. We take over
+            # only a bare wake following an image; other wake replies merely get
+            # the normal style/context hook.
             if event.is_at_or_wake_command:
+                recent_image_urls = self._recent_image_urls(
+                    group_key, message_version
+                )
                 transcript = format_transcript(
                     list(self._history[group_key]),
                     self._int("max_context_chars", 6000, 1000, 20000),
@@ -418,33 +426,61 @@ class GroupMatePlugin(Star):
                             "needs_search": False,
                         },
                         "transcript": transcript,
-                        "image_urls": self._recent_image_urls(
-                            group_key, message_version
-                        ),
+                        "image_urls": recent_image_urls,
                     },
                 )
-                return
+                if recent_image_urls and self._is_bare_bot_call(event):
+                    takeover_wake = True
+                    runtime = event.get_extra(PLUGIN_EVENT_KEY)
+                    if isinstance(runtime, dict):
+                        # The request below already carries the images directly.
+                        # Avoid attaching the same large data URLs a second time
+                        # from the on_llm_request hook.
+                        runtime["image_urls"] = []
+                    response_request = event.request_llm(
+                        prompt=(
+                            "接着回应我刚发的那张图片：先看懂图片内容，再像群友一样"
+                            "直接说它是什么、有什么含义或笑点；不要寒暄或反问。"
+                        ),
+                        image_urls=recent_image_urls,
+                        tool_set=self._get_anysearch_tools(),
+                    )
+                else:
+                    return
 
             # A standalone image is context for the next turn, not an invitation
             # to comment on it unprompted.
             if current_image_urls and not (event.message_str or "").strip():
                 return
 
-            transcript = format_transcript(
-                list(self._history[group_key]),
-                self._int("max_context_chars", 6000, 1000, 20000),
-            )
-            recent_image_urls = self._recent_image_urls(group_key, message_version)
-            image_followup = self._is_image_followup(
-                event, group_key, message_version
-            )
-            listen_probability = self._float("listen_probability", 1.0)
-            if (
-                not image_followup
-                and not direct_signal
-                and random.random() >= listen_probability
-            ):
-                return
+            if takeover_wake:
+                # The request is yielded outside the group lock below.
+                pass
+            else:
+                transcript = format_transcript(
+                    list(self._history[group_key]),
+                    self._int("max_context_chars", 6000, 1000, 20000),
+                )
+                recent_image_urls = self._recent_image_urls(
+                    group_key, message_version
+                )
+                image_followup = self._is_image_followup(
+                    event, group_key, message_version
+                )
+                listen_probability = self._float("listen_probability", 1.0)
+                if (
+                    not image_followup
+                    and not direct_signal
+                    and random.random() >= listen_probability
+                ):
+                    return
+
+        if takeover_wake and response_request is not None:
+            yield response_request
+            # Stop after this LLM request has traversed downstream stages, so the
+            # built-in wake fallback cannot create a second context-free reply.
+            event.stop_event()
+            return
 
         # Do not keep the group state lock while waiting for the network model.
         # A busy group can continue recording messages instead of building a
