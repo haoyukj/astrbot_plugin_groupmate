@@ -110,6 +110,45 @@ class GroupMatePlugin(Star):
             return []
         return [str(item).strip() for item in value if str(item).strip()]
 
+    def _optional_string(self, key: str) -> str:
+        """Read an optional string without turning JSON null into a provider ID."""
+
+        value = self.config.get(key)
+        if not isinstance(value, str):
+            return ""
+        value = value.strip()
+        if value.lower() in {"none", "null", "undefined"}:
+            return ""
+        return value
+
+    async def _classifier_provider_id(self, event: AstrMessageEvent) -> str:
+        configured = self._optional_string("classifier_provider_id")
+        if configured:
+            return configured
+
+        # Normally this resolves the model selected for the group conversation,
+        # including AstrBot's global default. Some adapters can expose a message
+        # before their conversation preference is initialized, so retry without
+        # the conversation scope instead of silently losing every group message.
+        try:
+            return await self.context.get_current_chat_provider_id(
+                event.unified_msg_origin
+            )
+        except Exception as conversation_error:
+            try:
+                provider = await self.context.get_using_provider_async(None)
+                if provider is not None:
+                    provider_id = str(provider.meta().id).strip()
+                    if provider_id:
+                        return provider_id
+            except Exception as global_error:
+                raise RuntimeError(
+                    "未配置对象判定模型，且无法取得 AstrBot 当前或默认会话模型"
+                ) from global_error
+            raise RuntimeError(
+                "未配置对象判定模型，且无法取得 AstrBot 当前或默认会话模型"
+            ) from conversation_error
+
     def _lock_for(self, group_key: str) -> asyncio.Lock:
         lock = self._group_locks.get(group_key)
         if lock is None:
@@ -202,11 +241,7 @@ class GroupMatePlugin(Star):
         latest_line: str,
         direct_signal: bool,
     ) -> ChatDecision:
-        provider_id = str(self.config.get("classifier_provider_id", "")).strip()
-        if not provider_id:
-            provider_id = await self.context.get_current_chat_provider_id(
-                event.unified_msg_origin
-            )
+        provider_id = await self._classifier_provider_id(event)
 
         aliases = self._string_list("bot_aliases")
         prompt = (

@@ -25,7 +25,7 @@
   "classifier_provider_id": {
     "type": "string",
     "description": "对象判定模型",
-    "hint": "留空时使用当前会话模型。可以选一个便宜、响应快且中文理解好的模型。",
+    "hint": "建议显式选择一个便宜、响应快且中文理解好的模型。留空时先使用当前群会话模型，无法取得时再使用 AstrBot 全局默认模型。",
     "default": "",
     "_special": "select_provider"
   },
